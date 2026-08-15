@@ -223,6 +223,10 @@ chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noni
   apt-get install -y --no-install-recommends openssh-server
   ssh-keygen -A                 # generate host keys (postinst may skip under qemu)
   systemctl enable ssh
+  # ...then thrown away again, see the ssh_host_* removal after the chroot. The
+  # keygen above stays because the openssh-server postinst is unreliable under qemu
+  # and a half-configured package is worse than a wasted keygen.
+  # NB: no apostrophes in this block - it is inside sh -ec %s, and one would close it.
   # qcom modem/WiFi/BT userspace: qrtr-ns + rmtfs (bring libqrtr1 too, needed by
   # the prebuilt tqftpserv/pd-mapper). Their services are enabled by the packages.
   apt-get install -y --no-install-recommends qrtr-tools rmtfs
@@ -310,6 +314,21 @@ chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noni
 '
 rm -f rmnt/etc/resolv.conf
 [ -n "$RESOLV_LINK" ] && ln -s "$RESOLV_LINK" rmnt/etc/resolv.conf
+# --- per-device SSH host keys ---
+# The keys generated in the chroot above are baked into the image, so every phone
+# flashed from it shares one host identity. Anyone with the published image holds
+# the private keys of every device running it, and the known_hosts mismatch that
+# would normally flag an impersonated host never fires. This repo is public, so the
+# image is too. Strip them and regenerate on first boot instead.
+#
+# `ssh-keygen -A` only creates key types that are MISSING, so the ExecStartPre is a
+# no-op on every later boot - no key churn, no changing fingerprints. It runs as an
+# ExecStartPre of ssh.service rather than a standalone unit so it cannot lose an
+# ordering race against sshd: sshd will not start until it has returned.
+rm -f rmnt/etc/ssh/ssh_host_*
+install -d rmnt/etc/systemd/system/ssh.service.d
+printf '[Service]\nExecStartPre=/usr/bin/ssh-keygen -A\n' \
+  > rmnt/etc/systemd/system/ssh.service.d/regenerate-host-keys.conf
 # host pubkey -> mobian (uid 1000) authorized_keys; passwordless sudo for non-interactive ops
 if [ -f ssh-authorized-keys ]; then
   install -d -m700 rmnt/home/mobian/.ssh
