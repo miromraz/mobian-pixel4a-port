@@ -355,6 +355,21 @@ if [ -d wcn ]; then
   done
   # ath10k_snoc must probe ONCE, after WLFW is up (else "host capability rejected: 90")
   echo 'blacklist ath10k_snoc' > rmnt/etc/modprobe.d/ath10k-snoc-blacklist.conf
+  # ath10k has no MAC in DT or firmware and falls back to eth_random_addr(), so the
+  # WiFi address - and its DHCP lease - changed on every boot. Set WIFI_MAC to THIS
+  # handset's own WiFi address to pin it (from the stock bugreport:
+  # `grep wifi_sta_factory_mac_address`). Deliberately opt-in and not hardcoded: this
+  # repo is public, and baking one device's MAC in would give every phone flashed
+  # from the image the same address. Unset = unchanged behaviour (random each boot).
+  # Verified 2026-08-15 on sunfish across cold boots: same MAC, same DHCP lease.
+  if [ -n "${WIFI_MAC:-}" ]; then
+    sed "s/@WIFI_MAC@/$WIFI_MAC/" wcn/network/10-wld0-mac.link.in \
+      > rmnt/etc/systemd/network/10-wld0-mac.link
+    chmod 644 rmnt/etc/systemd/network/10-wld0-mac.link
+    echo "wifi MAC pinned to $WIFI_MAC"
+  else
+    echo "WIFI_MAC unset: WiFi MAC stays random per boot (see wcn/network/10-wld0-mac.link.in)"
+  fi
   # pd-mapper + fw loads need the device firmware dir on the search path
   echo 'w /sys/module/firmware_class/parameters/path - - - - /lib/firmware/qcom/sm7150/google/sunfish' \
     > rmnt/etc/tmpfiles.d/qcom-fw-path.conf
