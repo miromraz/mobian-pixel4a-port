@@ -325,9 +325,19 @@ rm -f rmnt/etc/resolv.conf
 # no-op on every later boot - no key churn, no changing fingerprints. It runs as an
 # ExecStartPre of ssh.service rather than a standalone unit so it cannot lose an
 # ordering race against sshd: sshd will not start until it has returned.
+#
+# vvv 2026-08-28: the first cut of this shipped a headless image. vvv
+# A drop-in APPENDS to ExecStartPre, and the shipped unit already has
+# `ExecStartPre=/usr/sbin/sshd -t`. So the resolved order was `sshd -t` THEN keygen,
+# and `sshd -t` itself dies with "no hostkeys available -- exiting" when the keys are
+# absent -- which is exactly the state we just created. ExecStartPre failed, the unit
+# hit its start limit after 5 tries, and sshd never ran on ANY fresh flash. The empty
+# `ExecStartPre=` resets the inherited list so we can put the keygen FIRST and then
+# re-add the config test. Verified on-device by deleting every host key and
+# restarting: 3 keys regenerated, unit active, listening on :22.
 rm -f rmnt/etc/ssh/ssh_host_*
 install -d rmnt/etc/systemd/system/ssh.service.d
-printf '[Service]\nExecStartPre=/usr/bin/ssh-keygen -A\n' \
+printf '[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' \
   > rmnt/etc/systemd/system/ssh.service.d/regenerate-host-keys.conf
 # host pubkey -> mobian (uid 1000) authorized_keys; passwordless sudo for non-interactive ops
 if [ -f ssh-authorized-keys ]; then
