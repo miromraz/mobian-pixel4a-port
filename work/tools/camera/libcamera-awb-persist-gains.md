@@ -45,3 +45,37 @@ consumer benefits, and it is upstreamable as-is.
 
 Not fixed by this patch: a *separate*, smaller corner-vs-centre term (centre 1.16-1.28,
 corners 1.34-1.40) which is missing lens-shading correction — see `lsc-calibration.md`.
+
+## Building it for the phone (arm64)
+
+Configure exactly this — `softisp-gpu` **must** be `enabled`, not `auto`. On `auto` a missing
+EGL/GLES/gbm dev package silently drops the GPU debayer and you ship a CPU-debayer build that
+still works but is far slower, with no error anywhere:
+
+    meson setup bld -Dpipelines=simple -Dipas=simple -Dtest=false \
+      -Ddocumentation=disabled -Dgstreamer=disabled -Dcam=enabled \
+      -Dqcam=disabled -Dlc-compliance=disabled -Dpycamera=disabled \
+      -Dsoftisp-gpu=enabled --prefix=/usr --libdir=lib/aarch64-linux-gnu
+    ninja -C bld
+
+Confirm the GPU path made it in — these two objects must exist:
+
+    ls bld/src/libcamera/libcamera.so.0.7.2.p/ | grep egl
+    # egl.cpp.o  software_isp_debayer_egl.cpp.o
+
+Build deps on a Debian arm64 target (trixie userland with forky runtimes needs `-t forky`, or
+every `-dev` package collides with the newer installed runtime):
+
+    build-essential meson ninja-build pkg-config python3-yaml python3-ply python3-jinja2
+    libyaml-dev libgnutls28-dev libudev-dev libevent-dev libdrm-dev
+    libegl-dev libgles-dev libgbm-dev
+
+Install exactly three files, and **always together** — the IPA signature is keyed to the
+libcamera.so it was built with, so a mismatched trio silently breaks IPA loading:
+
+    libcamera.so.0.7.2            -> /usr/lib/aarch64-linux-gnu/           (strip --strip-debug OK)
+    ipa_soft_simple.so            -> /usr/lib/aarch64-linux-gnu/libcamera/ipa/   (NEVER strip: .sign covers it)
+    ipa_soft_simple.so.sign       -> /usr/lib/aarch64-linux-gnu/libcamera/ipa/
+
+then `ldconfig`. ⚠ Do NOT build this on the phone with a bare `ninja`: 8 parallel g++ on 5.5 GB
+starves sshd for over an hour while ping still answers. `-j3` and `nice` finish in ~15 min.
