@@ -384,9 +384,10 @@ Technical background and the debugging history live in
 
 ## License
 
-GNU General Public License, version 2. See [LICENSE](LICENSE). The patch series under
-`docs/hexagonrpc-series/`, `docs/venus-series/` and `work/tools/camera/` are changes to
-other projects and follow those projects' licenses.
+GNU General Public License, version 2. See [LICENSE](LICENSE). Two parts are not covered
+by it: `recipe/` keeps its own GPL-3.0 license (`recipe/LICENSE`), and the patch series
+under `docs/hexagonrpc-series/`, `docs/venus-series/` and `work/tools/camera/` are changes
+to other projects and follow those projects' licenses.
 
 An earlier Phosh-based version of this port is kept at
 [miromraz/mobian-pixel4a](https://github.com/miromraz/mobian-pixel4a).
