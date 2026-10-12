@@ -1,0 +1,19 @@
+[Unit]
+Description=Load IPA after modem init, then re-probe ModemManager (sunfish data path)
+# Run late, after the qrtr userspace stack is up. The script itself waits for the modem's
+# Wireless Data Service, so exact ordering is a best-effort hint, not a hard requirement.
+After=multi-user.target qrtr-ns.service rmtfs.service ModemManager.service
+Wants=qrtr-ns.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ipa-late-load.sh
+# Now that rmnet_ipa0 exists, make ModemManager re-scan and create the modem.
+ExecStartPost=/bin/sh -c 'systemctl try-restart ModemManager || true'
+# Unload IPA cleanly on shutdown/reboot (rebooting with it loaded hangs the SoC).
+ExecStop=/usr/local/sbin/ipa-teardown.sh
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
