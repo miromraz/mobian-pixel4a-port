@@ -26,8 +26,12 @@ this repo carries only the userspace, recipe and device fixes, not the built ker
   charge-status), submitted upstream as
   [sm7150-mainline/linux#58](https://github.com/sm7150-mainline/linux/pull/58).
 
+- Branch **`release/sunfish-0.26.0910.20`** — newer work that this repo's image was **not**
+  built from: 155 commits on top of `bengalos/sm7150`, among them the fingerprint sensor,
+  NFC and headset-jack fixes.
+
 `sunfish-venus-v7.2` is that tree's default branch, so a plain `git clone` lands on it.
-The other ~90 branches there are older topic branches and upstream snapshots — ignore them.
+The other branches there are topic branches and upstream snapshots — ignore them.
 
 ---
 
@@ -377,3 +381,12 @@ usual mailing lists; device-tree and board changes are better routed through
 
 Technical background and the debugging history live in
 [`docs/internals.md`](docs/internals.md).
+
+## License
+
+GNU General Public License, version 2. See [LICENSE](LICENSE). The patch series under
+`docs/hexagonrpc-series/`, `docs/venus-series/` and `work/tools/camera/` are changes to
+other projects and follow those projects' licenses.
+
+An earlier Phosh-based version of this port is kept at
+[miromraz/mobian-pixel4a](https://github.com/miromraz/mobian-pixel4a).
