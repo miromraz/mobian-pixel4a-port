@@ -82,8 +82,11 @@ repo does not contain.
 [`sm7150-mainline/firmware-google-sunfish`](https://github.com/sm7150-mainline/firmware-google-sunfish)
 (also packaged for postmarketOS as
 [`firmware-google-sunfish`](https://pkgs.postmarketos.org/package/master/postmarketos/aarch64/firmware-google-sunfish)).
-That covers the DSP, modem, WiFi, Bluetooth, video and audio-calibration blobs — the
-`lib/firmware/` and `usr/share/qcom/` trees drop straight into the rootfs:
+That covers the DSP, modem, WiFi, Bluetooth, video and audio-calibration blobs. Clone it
+somewhere and point Step 3b at it — that step installs the tree for you. Note it ships the
+firmware under `lib/firmware/`, and on Debian `/lib` is a *symlink* to `/usr/lib`: unpack it
+as `usr/lib/firmware/`, never as `lib/`, or you replace the symlink and lose the dynamic
+loader with it.
 
 ```
 lib/firmware/qcom/sm7150/google/sunfish/   adsp.mbn cdsp.mbn venus.mbn modem.mbn
@@ -107,8 +110,12 @@ audio still works, just quieter, because the amplifier runs without its protecti
     cs35l41-dsp1-spk-prot-google-sunfish-ear.bin
 ```
 
-WiFi also needs `ath10k` firmware for WCN3990 with `variant=google_sunfish`; that part
-comes from `linux-firmware`, which *is* redistributable.
+WiFi also needs `ath10k` board data for WCN3990 with `variant=google_sunfish`. That is
+**not** in `linux-firmware` — its WCN3990 `board-2.bin` only carries the GO_LAZOR/GO_POMPOM
+variants. Take it from
+[`sm7150-mainline/firmware-qcom-sm7150-ath10k`](https://github.com/sm7150-mainline/firmware-qcom-sm7150-ath10k)
+(`board-2.bin`, 317016 bytes, md5 `6eba0886…`); the 60-byte `firmware-5.bin` API header does
+come from `linux-firmware` (`ath10k/WCN3990/hw1.0/firmware-5.bin`).
 
 The "Binary build inputs" section of [`docs/internals.md`](docs/internals.md) lists the
 remaining non-source inputs `patch.sh` expects (`qbootctl` and its musl loader from a
@@ -121,18 +128,26 @@ Like the vendor firmware, the built kernel is **not** committed here — it's st
 within a couple of weeks. Build it yourself and populate the overlay.
 
 Check out **`sunfish-venus-v7.2`** (see [Kernel source](#kernel-source) above) and build
-it with `ARCH=arm64` and an aarch64 cross toolchain, then drop the outputs into
-`recipe/devices/sm7150/overlay-google-sunfish/`:
+it with `ARCH=arm64` and an aarch64 cross toolchain, using the config this repo ships:
 
-```
-boot/vmlinuz-$KVER
-usr/lib/modules/$KVER/                                     # from make modules_install
-usr/lib/linux-image-$KVER/qcom/sm7150-google-sunfish.dtb
+```sh
+cp kernel-config-*.txt <linux>/.config
+make -C <linux> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+make -C <linux> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) all modules
+make -C <linux> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+     modules_install INSTALL_MOD_PATH=<modstage> INSTALL_MOD_STRIP=1
 ```
 
-The debos `overlay` action in `recipe/devices/sm7150/packages-base.yaml` injects these
-raw artifacts into the rootfs, and `install-kernel.sh` then runs `depmod` and builds the
-initramfs for them. (`kernel-config-*.txt` is the exact config used.)
+`make -s kernelrelease` must print **`7.1.0-sm7150+`** — `patch.sh` asserts it, and a module
+built from a different kernel loads as "invalid module format", which reads as that whole
+subsystem silently never coming up. The three things Step 3c consumes are
+`arch/arm64/boot/vmlinuz.efi` (`KIMG` — the zboot image, an uncompressed `Image` will not
+boot), `arch/arm64/boot/dts/qcom/sm7150-google-sunfish.dtb` (`KDTB`) and `<modstage>`
+(`MODTREE`).
+
+(`recipe/devices/sm7150/overlay-google-sunfish/` and `install-kernel.sh` belong to the older
+`image.yaml` path that boots the kernel straight from ABL; the flashed image does not use
+them, so there is nothing to populate there.)
 
 ### Step 2b — Build hexagonrpcd
 
@@ -144,14 +159,55 @@ three patches in [`docs/hexagonrpc-series/`](docs/hexagonrpc-series/) applied (t
 top of upstream `23a6964`), then place `hexagonrpcd` and `libhexagonrpc.so.0.4` where
 `patch.sh` expects them — see `HEXRPCD` / `HEXRPCLIB` below.
 
-### Step 3 — Build the image
+```sh
+git clone https://github.com/linux-msm/hexagonrpc && cd hexagonrpc
+git checkout 23a6964 && git am ../docs/hexagonrpc-series/000[123]-*.patch
+meson setup build --cross-file <aarch64 cross file> && ninja -C build
+```
 
-The rootfs is built with the **debos** recipe in `recipe/`, then `work/patch.sh`
-injects the mainline kernel, initramfs hooks and device fixes and repacks everything
-into a sparse `userdata-nested.simg`.
+It needs **meson ≥ 1.1** (Debian 12 ships 1.0.1 — `pip3 install meson`).
 
-`patch.sh` needs root — it loop-mounts the nested GPT — and takes every path from the
-environment, so it also runs on a build box with no kernel checkout:
+### Step 3 — Build the rootfs
+
+`recipe/` is the Mobian debos recipe with an `sm7150` / `google-sunfish` device target:
+
+```sh
+cd recipe && sudo ./build.sh -t google-sunfish -e plasma
+```
+
+That produces `rootfs-arm64-plasma-nonfree.tar.gz` (~1 GB). It needs `debos`, `debootstrap`
+and a registered `qemu-aarch64` binfmt; on a box with no `/dev/kvm` add
+`--disable-fakemachine` to the `debos` invocation. `build.sh` also goes on to build a flat
+`.img`/`.boot.img` from `image.yaml` — that path is the older "ABL boots the kernel
+directly" layout and is **not** what gets flashed; only the rootfs tarball is used below.
+
+### Step 3b — Build the nested image
+
+The flashed artifact is a whole GPT disk *inside* the Android `userdata` partition: a
+512 MiB FAT32 ESP with systemd-boot, plus an ext4 root. `work/patch.sh` only ever edits
+such an image, so it has to exist first:
+
+```sh
+sudo WORK=/path/to/work \
+     ROOTFS_TAR=/path/to/rootfs-arm64-plasma-nonfree.tar.gz \
+     FWDIR=/path/to/firmware-google-sunfish \
+     sh work/build-tools/make-nested-image.sh
+```
+
+`FWDIR` is the Step 1 clone. The script unpacks the rootfs, installs the vendor firmware as
+`usr/lib/firmware` and writes a systemd-boot ESP; the kernel, dtb and initrd go on in the
+next step. The geometry is fixed — the initramfs hardcodes the root's byte offset — so do
+not change the partition start sectors.
+
+Copy the Cirrus speaker-protection firmware (Step 1) into `usr/lib/firmware/cirrus/` in the
+same image if you have it.
+
+### Step 3c — Patch and repack
+
+`patch.sh` injects the mainline kernel, the initramfs hooks and every device fix, then
+repacks to a sparse `userdata-nested.simg`. It needs root — it loop-mounts the nested GPT —
+and takes every path from the environment, so it also runs on a build box with no kernel
+checkout:
 
 |var|what|default|
 |-|-|-|
@@ -161,6 +217,12 @@ environment, so it also runs on a build box with no kernel checkout:
 |`KIMG`|zboot `vmlinuz.efi`. An uncompressed `Image` will **not** boot here|`$KSRC/arch/arm64/boot/vmlinuz.efi`|
 |`KDTB`|`sm7150-google-sunfish.dtb`|`$KSRC/arch/arm64/boot/dts/qcom/`|
 |`HEXRPCD` / `HEXRPCLIB`|hexagonrpcd binary and `libhexagonrpc.so.0.4` from Step 2b|`work/hexagonrpc/{bin,lib}/`|
+
+It also wants a handful of device/distro blobs next to it in `WORK` — `qbootctl` +
+`ld-musl-aarch64.so.1` from a postmarketOS sm7150 rootfs, and the two ath10k WCN3990
+files from `linux-firmware`. All of them, and the four variables above, are checked
+before any work happens, so a missing input costs you milliseconds rather than an hour.
+`docs/internals.md` "Binary build inputs" says where each one comes from.
 
 Produce a `MODTREE` with
 `make modules_install INSTALL_MOD_PATH=<dir> INSTALL_MOD_STRIP=1`. A typical off-laptop run:
@@ -172,10 +234,8 @@ sudo WORK=/mnt/sunfish-image MODTREE=/mnt/sunfish-image/modstage \
      sh work/patch.sh
 ```
 
-`patch.sh` validates all of these before it does any work, so a missing input fails in
-milliseconds rather than after the whole chroot. It also asserts that `KSRC`/`MODTREE`
-really carries `KVER`: a module built from a different kernel loads as "invalid module
-format" and that subsystem then silently never comes up.
+It also asserts that `KSRC`/`MODTREE` really carries `KVER`: a module built from a different
+kernel loads as "invalid module format" and that subsystem then silently never comes up.
 
 ### Step 4 — Flash
 

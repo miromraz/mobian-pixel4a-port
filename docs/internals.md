@@ -23,7 +23,19 @@ ABL (stock, unlocked)
 The root filesystem is **not** a normal partition. A small GPT disk image
 (`FAT32 ESP` holding systemd-boot + kernel + initrd + dtb, plus an `ext4` root) is
 flashed **inside** the Android `userdata` partition. The nested image is created on
-4096-byte logical sectors (`deviceinfo_rootfs_image_sector_size=4096`).
+4096-byte logical sectors (`deviceinfo_rootfs_image_sector_size=4096`) by
+`work/build-tools/make-nested-image.sh`:
+
+```
+sector size 4096
+p1  256 .. 131327   EF00  mobian_boot   512 MiB  FAT32, label MOBIAN_ESP
+p2  131328 ..       8300  mobian_root            ext4,  label rootfs
+```
+
+Those start sectors are load-bearing: `work/scripts/subpartitions` reaches the root through
+a bare offset loop at a **hardcoded** 537919488 = 131328 × 4096. Change the layout and the
+initramfs mounts garbage. (The original image came from pmbootstrap; the script reproduces
+that layout directly so the port no longer needs a pmOS template to bootstrap from.)
 
 ### Root discovery (the tricky part)
 The initramfs exposes the nested root via an **offset loop device**:
@@ -152,10 +164,21 @@ documented with the rest of the build knobs in the README ("Step 3 — Build the
 - `qbootctl` + `ld-musl-aarch64.so.1` — the pmOS aarch64 (musl) `qbootctl` and its
   loader, bundled into the rootfs for the A/B `mark-boot-successful` oneshot. musl's
   loader path doesn't collide with Debian's glibc, so the binary runs unmodified.
-  (Pull both from a pmOS sm7150 rootfs: `usr/bin/qbootctl`, `lib/ld-musl-aarch64.so.1`.)
+  Straight out of the Alpine aarch64 packages, no pmOS rootfs needed — `qbootctl` from
+  `edge/community` (`usr/bin/qbootctl`) and `musl` from `edge/main`
+  (`lib/ld-musl-aarch64.so.1`); an `.apk` is a gzipped tar, so `tar xzf` is enough.
+- `wcn/bin/{tqftpserv,pd-mapper}` — **optional**. Without them `patch.sh` installs Debian's
+  `tqftpserv` and `protection-domain-mapper` instead. A local build only buys you the
+  tqftpserv patch that also serves the `mcfg/` carrier-config tree.
+- `mcfg/readonly/` — **optional**, and vendor data: the modem's carrier-config RFS tree out
+  of the stock `vendor` partition (`rfs/msm/mpss/readonly`). Absent, the modem loads no PDC
+  configs. It has no bearing on anything that currently works.
+- `ipa/` — in the repo since this note was written; nothing to fetch.
 - `ath10k-WCN3990-board-2.bin` + `ath10k-WCN3990-firmware-5.bin` — ath10k WCN3990
   runtime firmware copied into the rootfs. `board-2.bin` must carry
-  `variant=google_sunfish`; `firmware-5.bin` is the 60-byte QCA-ATH10K API header.
+  `variant=google_sunfish`, which rules out linux-firmware's copy (GO_LAZOR/GO_POMPOM only);
+  use `sm7150-mainline/firmware-qcom-sm7150-ath10k`'s `board-2.bin`. `firmware-5.bin` is the
+  60-byte QCA-ATH10K API header and does come from linux-firmware.
 - `ssh-authorized-keys` (optional) — if present, `patch.sh` apt-installs
   `openssh-server` (in the qemu-binfmt chroot), enables `ssh.service`, drops this
   file into `/home/mobian/.ssh/authorized_keys`, and adds a `NOPASSWD:ALL` sudoers

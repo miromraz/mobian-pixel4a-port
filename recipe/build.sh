@@ -93,6 +93,9 @@ case "$device" in
   "google-sunfish" )
     arch="arm64"
     family="sm7150"
+    # debian_suite is the Debian base (its default is bookworm); suite is the Mobian repo.
+    # Both must be trixie -- work/patch.sh pins forky against a trixie base.
+    debian_suite="trixie"
     suite="trixie"
     ARGS="$ARGS -t nonfree:true -t imagesize:5GB"
     ;;
