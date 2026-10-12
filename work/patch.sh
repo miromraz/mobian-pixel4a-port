@@ -45,6 +45,12 @@ for v in KIMG KDTB HEXRPCD HEXRPCLIB; do
   eval "f=\$$v"
   [ -e "$f" ] || missing="$missing\n  $v=$f"
 done
+# The device/distro blobs consumed further down. They used to fail where they are used --
+# qbootctl ~150 lines in, ath10k ~200 -- for the same reason KIMG once did. Same preflight.
+for f in qbootctl ld-musl-aarch64.so.1 ath10k-WCN3990-board-2.bin ath10k-WCN3990-firmware-5.bin; do
+  [ -e "$f" ] || missing="$missing\n  $f"
+done
+[ -f userdata-nested.simg ] || missing="$missing\n  userdata-nested.simg (build it with work/build-tools/make-nested-image.sh)"
 if [ -n "$missing" ]; then
   printf 'FATAL: build inputs missing (you build these yourself, they are not committed):%b\n' \
     "$missing" >&2
@@ -52,6 +58,10 @@ if [ -n "$missing" ]; then
   echo "                    vmlinuz.efi -- an uncompressed Image will NOT boot here." >&2
   echo "  HEXRPCD/HEXRPCLIB github.com/linux-msm/hexagonrpc with docs/hexagonrpc-series/" >&2
   echo "                    applied. Without them no sensor ever comes up." >&2
+  echo "  qbootctl + loader pmOS aarch64 (musl) build: usr/bin/qbootctl and" >&2
+  echo "                    lib/ld-musl-aarch64.so.1 out of a pmOS sm7150 rootfs." >&2
+  echo "  ath10k-WCN3990-*  from linux-firmware; board-2.bin must carry variant=google_sunfish." >&2
+  echo "  userdata-nested   the nested-GPT image patch.sh edits; see docs/internals.md." >&2
   exit 1
 fi
 
@@ -373,8 +383,24 @@ printf '[Service]\nExecStart=\nExecStart=/usr/bin/rmtfs -P -s\n' \
 # qrtr-ns + rmtfs come from apt above; tqftpserv + pd-mapper are prebuilt (built on-device
 # against Debian libs: tqftpserv->libqrtr+libzstd, pd-mapper->libqrtr+liblzma).
 if [ -d wcn ]; then
-  install -Dm755 wcn/bin/tqftpserv  rmnt/usr/local/bin/tqftpserv
-  install -Dm755 wcn/bin/pd-mapper  rmnt/usr/local/bin/pd-mapper
+  # wcn/bin/ is gitignored (locally built), so a clean checkout has neither binary. Debian
+  # packages both -- `tqftpserv` and `protection-domain-mapper` -- so fall back to those and
+  # symlink them under the /usr/local/bin path the units name. A prebuilt wcn/bin/tqftpserv
+  # still wins: ours is patched to also serve the mcfg /readonly/vendor/mbn/ tree.
+  if [ -x wcn/bin/tqftpserv ] && [ -x wcn/bin/pd-mapper ]; then
+    install -Dm755 wcn/bin/tqftpserv  rmnt/usr/local/bin/tqftpserv
+    install -Dm755 wcn/bin/pd-mapper  rmnt/usr/local/bin/pd-mapper
+  else
+    echo "wcn/bin not present -> installing tqftpserv + protection-domain-mapper from Debian"
+    chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive \
+      apt-get install -y --no-install-recommends tqftpserv protection-domain-mapper
+    mkdir -p rmnt/usr/local/bin
+    for b in tqftpserv pd-mapper; do
+      t=$(chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "command -v $b" 2>/dev/null)
+      [ -n "$t" ] || { echo "FATAL: $b not found in the image after apt install" >&2; exit 1; }
+      ln -sf "$t" "rmnt/usr/local/bin/$b"
+    done
+  fi
   install -Dm755 wcn/sbin/wcn-wifi-bringup.sh rmnt/usr/local/sbin/wcn-wifi-bringup.sh
   install -Dm755 wcn/sbin/wcn-bt-addr.sh      rmnt/usr/local/sbin/wcn-bt-addr.sh
   for u in tqftpserv pd-mapper wcn-wifi wcn-bt; do
@@ -708,7 +734,10 @@ EOF
 # waits for the IP just blocks resume for its whole timeout and then fails; measured 78 s to
 # recover with a 30 s hook vs 48 s (a ~3 s recovery) with no hook at all, for a 45 s alarm.
 
-chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/sbin/update-initramfs -u -k "$KVER"
+# -u on a freshly built image has nothing to update: the initrd for $KVER only exists once
+# this has run at least once. -c creates it, -u refreshes it on a re-run.
+[ -f "rmnt/boot/initrd.img-$KVER" ] && INITRAMFS_OP=-u || INITRAMFS_OP=-c
+chroot rmnt /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/sbin/update-initramfs $INITRAMFS_OP -k "$KVER"
 
 for d in dev/pts dev sys proc; do umount "rmnt/$d"; done
 
